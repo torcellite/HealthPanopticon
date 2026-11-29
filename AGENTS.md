@@ -15,15 +15,18 @@ This repository is a local-first, privacy-focused personal health and body measu
 
 1. **Explore first:** Read the relevant design docs and existing modules before proposing or making changes.
 2. **Plan before non-trivial edits:** For new features, refactors, or multi-file changes, present a concise implementation plan (affected files, approach, and verification steps) and wait for approval before editing.
+   - Save implementation plans under `docs/implementation_plans/` (e.g., `docs/implementation_plans/YYYY-MM-DD-<short-topic>.md`) to preserve a record of the decision-making process.
+   - Include these required sections in every plan: **Goal**, **Proposal**, **Alternatives Considered**, and **Human Feedback** (recording reviewer feedback and final decisions).
 3. **Keep changes scoped:** Avoid unrelated refactors or formatting churn outside the requested task so diffs stay easy to review.
 
 ## Local Verification
 
 Always verify changes locally before considering a task complete:
 
-- Run the project's test suite and checks after code edits, and iterate on any failures before reporting back.
-- When adding new modules or fixing bugs—especially XML/Sheets parsers, SQLite schema/queries, and LLM SQL synthesis helpers—add focused unit tests using small synthetic fixtures (never real personal exports).
-- Update the commands below once the Python project scaffold is initialized:
+- **Propose test cases for review:** Propose test cases for code changes in simple English using the project's established test name format (e.g., `test_<unit>_<expected_behavior>_when_<condition>`), so human reviewers can easily corroborate them during review.
+- **Synthetic & anonymized fixtures only:** When adding new modules or fixing bugs—especially XML/Sheets parsers, SQLite schema/queries, and LLM SQL synthesis helpers—add focused unit tests using small synthetic fixtures (never real personal exports). If a human provides test cases or examples based on real data, morph them sufficiently (e.g., shift dates, perturb measurements/values, and strip any identifiers) to prevent personal data from leaking into the public repo.
+- **Run checks locally:** Run the project's test suite and checks after code edits, and iterate on any failures before reporting back.
+- **Verification commands** *(update once the Python project scaffold is initialized)*:
   - **Tests:** `pytest`
   - **Lint / Format:** *(TBD — e.g., `ruff check .` / `ruff format --check .`)*
 
