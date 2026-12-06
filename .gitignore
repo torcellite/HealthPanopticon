@@ -1,2 +1,27 @@
 # Local-only markdown notes
 *.local.md
+
+# Private health data & local databases
+data/
+*.xml
+*.csv
+*.xlsx
+health.db
+*.sqlite
+*.sqlite3
+
+# Secrets, credentials, and local environment config
+.env
+.env.*
+!.env.example
+secrets/
+*service_account*.json
+credentials*.json
+token*.json
+
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
