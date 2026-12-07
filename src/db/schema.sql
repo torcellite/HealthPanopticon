@@ -1,4 +1,4 @@
--- Health Analyzer SQLite Schema (v0)
+-- Health Panopticon SQLite Schema (v0)
 -- Built collaboratively sheet-by-sheet for cross-metric correlation & lagged-influence analysis.
 
 -- =============================================================================
