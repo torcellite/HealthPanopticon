@@ -8,7 +8,7 @@ This repository is a local-first, privacy-focused personal health and body measu
 
 - **Overall design:** `design/overall_design.md`
 - **Current milestone architecture:** `design/v0_system_architecture.md`
-- **Current scope (v0):** Modular ingestion for Google Sheets (Training & Supplements, Physical & Mental Biomarkers, Habit Tracker via direct Sheets API + local JSON cache), Oura Ring v2 API (Sleep, Activity & Recovery), and LoseIt Nutrition (CSV export or via Google Health); local SQLite storage (`health.db`) using facet-normalized base tables + denormalized daily/weekly SQL views; and a Streamlit + Plotly UI backed by local Ollama Text-to-SQL.
+- **Current scope (v0):** Vertical-slice modular ingestion starting with 3 Google Sheets (Training & Supplements, Physical & Mental Biomarkers, Habit Tracker via direct Sheets API + local JSON cache — Slice 1), followed by Oura Ring v2 API (Sleep, Activity & Recovery — Slice 2, raw + processed) and LoseIt Nutrition (CSV export or via Google Health — Slice 3); local processed-first SQLite storage (`health.db` with facet-normalized base tables + continuous-spine `v_daily_summary` view); local Ollama Text-to-SQL + Python statistical analytics (`src/analytics/`); and a Streamlit + Plotly UI.
 - **Deferred scope:** Do not implement v1 (automated scheduled syncing) or v2 (`llm_query_patterns` materialization and caching) unless explicitly requested.
 
 ## Workflow: Explore, Plan, Then Execute
@@ -32,9 +32,9 @@ Always verify changes locally before considering a task complete:
 
 ## Architecture & Engineering Invariants
 
-- **v0 database boundary (Option C Hybrid):** Keep `health.db` organized as clean facet-normalized base tables (one domain per source, idempotent transactional `[start, end]` refresh) plus curated denormalized SQL views (`v_daily_summary`, `v_weekly_summary`) that pre-aggregate 1:N facets to prevent join fan-out in Text-to-SQL queries. Validate/guard generated SQL against destructive writes when executing user-prompted Text-to-SQL queries.
-- **Raw text preservation + code-level translators:** Preserve raw categorical text from source trackers (e.g., mental well-being labels) in SQLite and perform numeric score mappings in application code (`health_analyzer/db/translators.py`).
-- **Modular separation:** Maintain clean boundaries between the four v0 layers: (1) Data ingestion, (2) SQLite database layer, (3) Ollama Text-to-SQL synthesis, and (4) Streamlit/Plotly UI.
+- **v0 database boundary (Option C Hybrid & Processed-First Principle):** Keep `health.db` organized as clean facet-normalized base tables (`src/db/schema.sql`, one domain per source, idempotent transactional `[start, end]` refresh) plus the continuous-spine `v_daily_summary` SQL view (pre-aggregating 1:N facets to prevent join fan-out and excluding `body_composition` so device sources never mix; `v_weekly_summary` is deferred unless needed for performance). Default to processed, analysis-ready signals for durable user-owned sources (Google Sheets, Google Health) and store raw + processed data for Oura Ring v2. Guard generated SQL against destructive writes, DDL, and mutating PRAGMAs when executing user-prompted Text-to-SQL queries.
+- **Centralized categorical translators (`src/db/translators.py`):** Keep canonical categorical-to-numeric mappings (e.g., mental well-being exponential scores `'None' -> 1`, `'Missed it once or twice' -> 4`, `'Always' -> 16`) in `src/db/translators.py` and apply them during ingestion rather than scattering inline literals across loaders or SQL.
+- **Modular separation:** Maintain clean boundaries across the v0 layers: (1) Data ingestion (`src/ingestion/`), (2) SQLite storage & translators (`src/db/`), (3) Ollama Text-to-SQL & guarded query execution (`src/llm/`), (4) Python statistical analytics (`src/analytics/` — lagged influence, rolling near-concurrent correlation, conditional habit lift), and (5) Streamlit/Plotly UI (`src/ui/`).
 - **Environment isolation:** Use a project-local Python virtual environment (`.venv`); do not install dependencies globally.
 - **Rules vs. Skills:** Keep this file concise and limited to persistent project invariants and standards. Place multi-step operational runbooks or specialized workflows in `.agents/skills/<name>/SKILL.md` so they load on demand.
 

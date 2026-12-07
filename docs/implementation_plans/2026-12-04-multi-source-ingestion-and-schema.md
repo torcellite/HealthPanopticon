@@ -1,22 +1,25 @@
 # Implementation Plan: Multi-Source Data Ingestion Pivot & Daily Health Schema
 
 **Date:** 2026-12-04  
-**Status:** Approved (Finalized 2026-12-05)  
+**Status:** Approved (Finalized 2026-12-05; synced to Slice 1 processed-first schema & Python stats layer 2026-12-06)  
 **Supersedes:** [2026-11-29-apple-health-xml-loader.md](./2026-11-29-apple-health-xml-loader.md)
 
 ## Goal
 
-Pivot the v0 ingestion and storage architecture away from Apple Health `export.xml` to five open, developer-friendly personal health data sources while keeping the local-first v0 stack intact (SQLite `health.db`, Ollama Text-to-SQL, Streamlit + Plotly UI):
+Pivot the v0 ingestion and storage architecture away from Apple Health `export.xml` to five open, developer-friendly personal health data sources while keeping the local-first v0 stack intact (SQLite `health.db`, Ollama Text-to-SQL + Python stats, Streamlit + Plotly UI):
 
 1. **Training & Supplements:** Google Sheet (supplements/medications log, cardio tabs, and weekly-matrix strength routine tabs).
-2. **Physical & Mental Biomarkers:** Google Sheet (daily mental well-being, periodic body composition by source, tape body measurements + goals, and lung exhalation).
-3. **Habit Builder / Tracker:** Google Sheet (transposed daily habit matrix with category/goal metadata).
-4. **Sleep, Activity & Recovery:** Oura Ring via the Oura v2 REST API *(Phase 2)*.
-5. **Nutrition:** LoseIt full export CSV trimmed to `[start, end]`, or via Google Health / Health Connect for simplicity *(Phase 3, once sample is available)*.
+2. **Physical & Mental Biomarkers:** Google Sheet (daily mental well-being, periodic body composition by source, tape body measurements, and lung exhalation).
+3. **Habit Builder / Tracker:** Google Sheet (transposed daily habit matrix with inline category metadata).
+4. **Sleep, Activity & Recovery:** Oura Ring via the Oura v2 REST API *(Slice 2 — raw + processed)*.
+5. **Nutrition:** LoseIt full export CSV trimmed to `[start, end]`, or via Google Health / Health Connect for simplicity *(Slice 3, once sample is available)*.
 
-**Immediate Milestone (Phase 1 — Google Sheets & SQLite Schema):**
-- Finalize the SQLite Option C schema (facet-normalized base tables + denormalized daily/weekly SQL views).
-- Build a Python Google Sheets API (`spreadsheets.values.batchGet`) ingestion library + CLI supporting inclusive `[start, end]` date bounding, local JSON snapshot caching (`--save-cache` / `--from-cache`), stdout printing (`--dry-run`) for manual WAI verification, and transactional idempotent persistence to `health.db` (`--db`).
+**Vertical-Slice Rollout (Slice 1 — End-to-End Google Sheets Prototype First):**
+- Deliver a complete working prototype using the **3 Google Sheets** first (Ingest → Store → Ollama + Python Stats → Streamlit/Plotly UI), then plug in **Oura Ring v2** (Slice 2, raw + processed) and **LoseIt / Google Health** (Slice 3) as clean vertical extensions.
+- **Storage Principle:** Decide processed vs. raw per source/tab collaboratively — default to processed, analysis-ready signals for durable user-owned sources (Google Sheets, Google Health), and store raw + processed data for Oura Ring v2.
+- Finalize the processed-first SQLite Option C schema (`src/db/schema.sql`: 8 base tables + continuous-spine `v_daily_summary`; `v_weekly_summary` deferred unless needed for performance).
+- Build a Python Google Sheets API (`spreadsheets.values.batchGet`, `FORMATTED_VALUE`) ingestion library + CLI supporting inclusive `[start, end]` date bounding, local JSON snapshot caching (`--save-cache` / `--from-cache`), stdout printing (`--dry-run`) for manual WAI verification, and transactional idempotent persistence to `health.db` (`--db`).
+- Pair guarded read-only Ollama Text-to-SQL (`src/llm/`) with a Python statistical analytics layer (`src/analytics/`: lagged influence, near-concurrent correlation, conditional habit lift) and a Streamlit/Plotly UI (`src/ui/`).
 - Sync project docs (`design/overall_design.md`, `design/v0_system_architecture.md`, `AGENTS.md`).
 
 ---
@@ -25,56 +28,66 @@ Pivot the v0 ingestion and storage architecture away from Apple Health `export.x
 
 ### 1. Revised v0 Data Sources & Rollout
 
-| Health Facet | Source | Ingestion Pattern | Granularity | Phase |
+| Health Facet | Source | Ingestion & Storage Pattern | Granularity | Rollout |
 | :--- | :--- | :--- | :--- | :--- |
-| **Training & Supplements** | Google Sheet (multi-tab) | Direct Google Sheets API (`batchGet`) via local Service Account + optional JSON cache | Multi-row/day (supplements, cardio sessions, strength sessions & sets) | **Phase 1 (Now)** |
-| **Physical & Mental Biomarkers** | Google Sheet (multi-tab) | Direct Google Sheets API (`batchGet`) + optional JSON cache | Mixed cadence (daily mental wellbeing, periodic body comp/tape/lung) | **Phase 1 (Now)** |
-| **Habit Builder / Tracker** | Google Sheet (transposed matrix) | Direct Google Sheets API (`batchGet`) + optional JSON cache | Non-empty logged `(date, habit_name)` pairs | **Phase 1 (Now)** |
-| **Sleep, Activity & Recovery** | Oura Ring v2 API | REST API (`[start, end]`) | 1 row/day (`oura_daily`) | **Phase 2** |
-| **Nutrition** | LoseIt Export CSV *(or via Google Health)* | Streaming CSV reader trimmed to `[start, end]` *(or Google Health export/API)* | Daily macro totals (`nutrition_daily`) | **Phase 3** |
+| **Training & Supplements** | Google Sheet (multi-tab) | Direct Sheets API (`batchGet`, `FORMATTED_VALUE`) via Service Account + JSON cache; **processed** | Session/day (`strength_sessions`, `cardio_sessions`, `supplements_log`) | **Slice 1 (Now)** |
+| **Physical & Mental Biomarkers** | Google Sheet (multi-tab) | Direct Sheets API (`batchGet`, `FORMATTED_VALUE`) via Service Account + JSON cache; **processed scores + measurements** | Mixed cadence (daily mental well-being, periodic body comp/tape/lung) | **Slice 1 (Now)** |
+| **Habit Builder / Tracker** | Google Sheet (transposed matrix) | Direct Sheets API (`batchGet`, `FORMATTED_VALUE`) via Service Account + JSON cache; **processed** | Non-empty logged `(date, habit_name)` pairs | **Slice 1 (Now)** |
+| **Sleep, Activity & Recovery** | Oura Ring v2 API | REST API (`[start, end]`) + JSON cache; **raw + processed** | Daily + raw payloads | **Slice 2** |
+| **Nutrition** | LoseIt Export CSV *(or via Google Health)* | Streaming CSV reader trimmed to `[start, end]` *(or Google Health export/API)*; **processed** | Daily macro totals (`nutrition_daily`) | **Slice 3** |
 
-### 2. SQLite Option C Schema (Facet-Normalized Base Tables + Denormalized Views)
+### 2. Processed-First SQLite Option C Schema (`src/db/schema.sql`)
 
 **Storage Engine:** SQLite (`health.db`) — zero-daemon single file, built into Python stdlib, <5 ms window-function queries at personal-health scale (~50k–200k rows over 10 years), strong primary-key/foreign-key integrity, and best-in-class Ollama Text-to-SQL accuracy.
 
-**Base Facet Tables (`health_analyzer/db/schema.py`):**
-- `supplements_log(date, item_name, dosage_raw, dosage_value, dosage_unit)` — `PK (date, item_name)`. Tidy/long format so adding new supplements requires zero migrations; parses single-value numeric doses (`value + unit`) while preserving combo dosages in `dosage_raw`.
-- `cardio_sessions(date, modality, session_idx, distance_mi, rep_count, expected_duration_sec, duration_sec, rpe)` — `PK (date, modality, session_idx)`. Unifies distance-based and count-based cardio tabs.
-- `strength_sessions(routine_name, split_name, week_number, routine_start_date, routine_end_date, week_start_date, workout_date, is_max_rpe_gauge_week, total_volume, total_expected_max_rpe_volume, comments)` — `PK (routine_name, split_name, week_number)`. Parses `Week N (YYYY-MM-DD)` headers and auto-discovers routine tabs (skipping template tabs).
-- `strength_sets(routine_name, split_name, week_number, exercise_name, set_number, workout_date, weight, reps, volume, rpe, expected_max_rpe_volume)` — `PK (routine_name, split_name, week_number, exercise_name, set_number)`, `FK -> strength_sessions ON DELETE CASCADE`.
-- `mental_wellbeing_daily(date, emotion_regulation, food_noise_control, focus, endurance, general_mood_notes)` — `PK (date)`. Stores raw text labels directly; numeric score translation lives in code (`health_analyzer/db/translators.py`).
-- `body_composition(date, source, total_mass_kg, lean_mass_kg, fat_mass_kg, bone_mineral_content_kg, resting_metabolic_rate_kcal, comments)` — `PK (date, source)` so different measurement modalities (e.g., BIA scale vs. DEXA) never overwrite each other.
-- `body_measurements(date, neck_in, shoulder_in, chest_in, left_bicep_in, right_bicep_in, waist_in, hip_in, left_quad_in, left_calf_in, right_quad_in, right_calf_in)` — `PK (date)`. Derived "Diff to Goal" sheet columns are ignored.
-- `body_measurement_goals(goal_label, ...same 11 measurement columns...)` — `PK (goal_label)`.
-- `lung_exhalation(date, peak_flow_l_min)` — `PK (date)`.
-- `habits_catalog(habit_name, category, weekly_goal, weekly_acceptable_target, tracking_start_date)` — `PK (habit_name)`.
-- `habits_daily(date, habit_name, raw_status, planned, completed)` — `PK (date, habit_name)`, `FK -> habits_catalog`. Skips empty cells (unplanned & not done); normalizes both legacy boolean (`TRUE`) and structured (`Planned, Done`, `Planned, !Done`, `!Planned, Done`) statuses. Derived trend tabs are ignored.
-- Placeholder Phase 2 & 3 tables: `oura_daily(date, ...)` and `nutrition_daily(date, ...)`.
+**Slice 1 Base Facet Tables (`src/db/schema.sql`, initialized via `src/db/schema.py`):**
+- `strength_sessions(date, routine_name, week_number, total_volume, total_expected_max_rpe_volume, avg_rpe)` — `PK (date, routine_name)`. Processed session-level summary (no `strength_sets` table): auto-discovers routine tabs (`Routine Period`, skipping templates & undated future weeks), uses full tab name as `routine_name`, parses `Week N (YYYY-MM-DD)`, and computes `avg_rpe` as the mean of logged set RPEs.
+- `cardio_sessions(date, modality, session_idx, duration_sec, rpe)` — `PK (date, modality, session_idx)`. Unifies `Running`, `Jump Rope`, and `Cycling` (`'running'`, `'jump_rope'`, `'cycling'`) into processed duration and RPE.
+- `supplements_log(date, item_name, dosage_value, dosage_unit)` — `PK (date, item_name)`. Tidy/long format; slash-delimited combo columns are split into 1 row per ingredient (summing matching-unit same-day duplicates and warning on unit mismatch).
+- `mental_wellbeing_daily(date, emotion_regulation_score, food_noise_control_score, focus_score, endurance_score, general_mood_notes)` — `PK (date)`. Stores processed exponential integer scores translated at ingestion via `src/db/translators.py` (`'None' -> 1`, `'Missed it once or twice' -> 4`, `'Always' -> 16`, case-insensitive/trimmed, `NULL` on blank, warn on unknown) alongside `general_mood_notes` for Plotly date annotations.
+- `body_composition(date, source, total_mass_kg, lean_mass_kg, fat_mass_kg, body_fat_pct, bone_mineral_content_kg, resting_metabolic_rate_kcal, comments)` — `PK (date, source)`. Keeps measurement modalities/devices separate, stores derived `body_fat_pct` (`fat_mass_kg / total_mass_kg * 100.0`) and `comments` (for Plotly date annotations), and is **intentionally excluded from `v_daily_summary`** so device baselines are never mixed.
+- `body_measurements(date, neck_in, shoulder_in, chest_in, left_bicep_in, right_bicep_in, waist_in, hip_in, left_quad_in, left_calf_in, right_quad_in, right_calf_in)` — `PK (date)`. Stores all 11 raw tape measurements; skips the Goal row and derived "Diff to Goal" columns (no `body_measurement_goals` table).
+- `lung_exhalation(date, peak_flow_l_min)` — `PK (date)`. Keeps daily max if multiple entries ever share a date.
+- `habits_daily(date, habit_name, category, planned, completed)` — `PK (date, habit_name)`. Inline `category` (no separate `habits_catalog` table) and `BOOLEAN` `planned`/`completed` (`CHECK IN (0, 1)`). Skips derived trend tabs, `Mood` category rows, and empty cells; maps legacy `'TRUE'` and `'Planned, Done'` → `(1, 1)`, `'Planned, !Done'` → `(1, 0)`, `'!Planned, Done'` → `(0, 1)`.
+- **Slice 2 & 3 Schema Extensions (Post-Prototype):** Raw + processed Oura Ring v2 tables and `nutrition_daily` will extend `src/db/schema.sql` and `v_daily_summary` once those slices begin.
 
-**Denormalized Analytical Views:**
-- `v_daily_summary` *(1 row per active `date`)*: Pre-aggregates all 1:N tables via CTEs before joining onto the union of active dates — zero fan-out risk for Ollama Text-to-SQL.
-- `v_weekly_summary` *(1 row per Monday-start week `week_start_date`)*: Rolls up daily facets + weekly strength sessions for 2–4 week cross-timescale trend analysis.
+**Denormalized Analytical View:**
+- `v_daily_summary` *(1 row per calendar day)*: Anchored on a recursive `date_spine` from `MIN(date)` to `MAX(date)` across all 8 base tables so `LAG(..., X)` always equals `X` calendar days. Pre-aggregates all 1:N tables via CTEs to prevent join fan-out (`0` for quiet-day events, `NULL` for unmeasured ratings/metrics; computes `wellbeing_avg_score` and `habit_adherence_pct`; exposes `habits_done_list`, `habits_missed_list`, `vices_list` for Plotly hover tooltips; excludes `body_composition`).
+- `v_weekly_summary` is **deferred** unless needed for performance.
 
 **Idempotent `[start, end]` Persistence:**
 - Within a single SQLite transaction per facet, delete existing rows inside the requested `[start, end]` bounds (or full table when unbounded) and insert the freshly parsed rows. Additions, edits, and cell deletions in Google Sheets propagate cleanly without duplicates.
 
-### 3. Privacy, Credentials & Package Layout
+### 3. Analytics & Visualization Layer (Slice 1 Prototype)
+
+- **LLM + Guarded Read-Only SQL (`src/llm/`):** Schema-aware Ollama prompt builder exposing `v_daily_summary`, `body_composition` (source-filtered), and facet tables, paired with a guarded read-only SQLite executor blocking writes, DDL, and mutating PRAGMAs.
+- **Python Statistical Analysis (`src/analytics/`):** Complements SQL retrieval with continuous-spine statistical helpers (zero-filling sparse event tables as needed):
+  - Lagged influence (`t + X` days cross-correlation)
+  - Near-concurrent correlation (`± 2` days rolling/window correlation)
+  - Conditional habit lift ("Top Drivers" with sample size `n`)
+- **Streamlit + Plotly UI (`src/ui/app.py`):** Natural-language prompt → Ollama → guarded SQLite + Python stats → interactive Plotly charts + data table, including date annotations (`general_mood_notes`, `body_composition.comments`), rich daily habit hover tooltips (`habits_done_list`, `habits_missed_list`, `vices_list`), aligned habit swimlane heatmap subplot, lag curve/scatter plot, and Top Drivers panel.
+
+### 4. Privacy, Credentials & Package Layout
 
 - `.gitignore` ignores `data/`, `secrets/`, `.env`, `*.xml`, `*.csv`, `*.xlsx`, `health.db`, `*service_account*.json`, and `.venv/`.
 - `.env.example` documents required env vars (`GOOGLE_SERVICE_ACCOUNT_FILE`, `TRAINING_SHEET_ID`, `BIOMARKERS_SHEET_ID`, `HABITS_SHEET_ID`) with placeholder values only.
-- Package modules:
+- Package modules (`HealthPanopticon` / `src/`):
   - `pyproject.toml`
-  - `health_analyzer/__init__.py`
-  - `health_analyzer/db/__init__.py`
-  - `health_analyzer/db/schema.py` — DDL, connection/init helper, and Option C views.
-  - `health_analyzer/db/translators.py` — code-level score translator for raw mental well-being labels.
-  - `health_analyzer/ingestion/__init__.py`
-  - `health_analyzer/ingestion/sheets_loader.py` — Google Sheets API fetcher, JSON cache reader/writer, parsers for all 3 workbooks, transactional SQLite writer, and CLI (`python -m health_analyzer.ingestion.sheets_loader`).
+  - `src/__init__.py`
+  - `src/db/__init__.py`
+  - `src/db/schema.sql` — finalized Slice 1 DDL (8 base tables + continuous-spine `v_daily_summary`).
+  - `src/db/schema.py` — `get_connection` (`PRAGMA foreign_keys = ON`) and `init_db` executing `src/db/schema.sql`.
+  - `src/db/translators.py` — centralized exponential score translator (`1 / 4 / 16`) for mental well-being labels.
+  - `src/ingestion/__init__.py`
+  - `src/ingestion/sheets_loader.py` — Google Sheets API fetcher, JSON cache reader/writer, parsers for all 3 workbooks, transactional SQLite writer, and CLI (`python -m src.ingestion.sheets_loader`).
+  - `src/llm/` — guarded read-only SQLite executor and schema-aware Ollama prompt builder.
+  - `src/analytics/` — Python statistical helpers (lagged influence, near-concurrent correlation, conditional habit lift).
+  - `src/ui/app.py` — Streamlit + Plotly interactive dashboard.
 
-### 4. Verification Plan
+### 5. Verification Plan
 
-1. **Phase 1 — Manual WAI Verification:** Run the CLI over a bounded `[start, end]` date range against the live Sheets (saving a local JSON cache in `data/`) in `--dry-run` mode to print parsed records for human inspection, then verify writing to a local `health.db` and querying `v_daily_summary` / `v_weekly_summary` + idempotent re-runs.
-2. **Phase 2 — Automated Unit Tests:** After WAI confirmation, propose test cases in `test_<unit>_<expected_behavior>_when_<condition>` format using synthetic/morphed fixtures only (no personal data, names, or Sheet IDs) and run `pytest` locally.
+1. **Phase 1 — Manual WAI Verification:** Run the CLI over a bounded `[start, end]` date range against the live Sheets (saving a local JSON cache in `data/`) in `--dry-run` mode to print parsed records for human inspection, then verify writing to a local `health.db` and querying `v_daily_summary` + idempotent re-runs.
+2. **Phase 2 — Automated Unit Tests:** After WAI confirmation, propose test cases in `test_<unit>_<expected_behavior>_when_<condition>` format using synthetic/morphed fixtures only (no personal data, names, or Sheet IDs) for parsers, translators, SQL guardrails, and Python stats helpers, and run `.venv/bin/pytest` locally.
 
 ---
 
@@ -95,3 +108,4 @@ Pivot the v0 ingestion and storage architecture away from Apple Health `export.x
 - **2026-12-05 (Q3–Q5):** Confirmed Direct Sheets API (`batchGet`) + local JSON cache, idempotent `[start, end]` replace/upsert, and updating `design/overall_design.md`, `design/v0_system_architecture.md`, and `AGENTS.md`.
 - **2026-12-05 (Schema Details):** Standardized dates to `YYYY-MM-DD` across sheets and added workout dates (`Week N (YYYY-MM-DD)`) to strength tabs. Confirmed sticking with SQLite, storing raw text for mental well-being ratings with a code-level score translator, and skipping empty Habit Tracker cells (unplanned & not done).
 - **2026-12-05 (Nutrition Source Note):** Clarified that LoseIt nutrition ingestion may alternatively occur via Google Health for simplicity.
+- **2026-12-06 (Processed-First Schema, Python Stats Layer & Repo Rename):** Collaboratively finalized Slice 1 DDL in `src/db/schema.sql` using a processed-first storage principle for durable user-owned Google Sheets (8 base tables: removed `strength_sets`, `body_measurement_goals`, `habits_catalog`; split slash-delimited supplement combos into 1 row/ingredient; stored exponential `1 / 4 / 16` mental well-being scores via `src/db/translators.py`; added derived `body_fat_pct` and excluded `body_composition` from `v_daily_summary`; anchored `v_daily_summary` on a continuous recursive `date_spine`; deferred `v_weekly_summary`). Decided to store raw + processed data for Oura Ring v2 (Slice 2), adopt a vertical-slice prototype order (3 Google Sheets end-to-end first), add a Python statistical analytics layer (`src/analytics/` for lagged cross-correlation, `± 2`-day rolling correlation, and conditional habit lift) alongside Ollama Text-to-SQL, and rename the repository to `HealthPanopticon` with package layout under `src/`.
