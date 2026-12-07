@@ -19,6 +19,7 @@ Establish a zero-cost, privacy-focused, and low-friction local pipeline to aggre
   * **Denormalized SQL views (`v_daily_summary`, `v_weekly_summary`)** that pre-aggregate 1-to-many facets via CTEs into strictly 1 row per date/week, preventing join fan-out bugs and maximizing local LLM Text-to-SQL accuracy.
 * **Visualization & AI:** A local Streamlit interface connected to a local LLM (via Ollama) executes guarded read-only Text-to-SQL queries against `health.db` and renders multi-panel Plotly charts.
   * **Deferred (v2) — Pattern Matching & LLM Materialization:** Persist generated SQL queries, prompt templates, schema contexts, and Plotly JSON configs into an `llm_query_patterns` table to reuse matched query patterns and cut local inference latency.
+* **Unit Standardization (Metric-First):** Standardize on metric units wherever possible across trackers, exports, and schemas (e.g., `km` for cardio distance, `kg` for body composition mass, `L/min` for respiratory peak flow) to avoid mixing metric and imperial units.
 
 ---
 

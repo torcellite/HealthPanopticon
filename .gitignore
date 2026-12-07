@@ -26,3 +26,16 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+
+# Build artifacts & compiled binaries
+build/
+dist/
+wheels/
+*.whl
+*.so
+*.dll
+*.dylib
+*.exe
+*.o
+*.a
+*.out
